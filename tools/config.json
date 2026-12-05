@@ -1,8 +1,13 @@
 {
   "pluginName": "plugin_name",
   "godotVersion": "4.7",
-  "godotActivePath": "",
-  "savedGodotPaths": [],
+  "godotActivePath": "/home/neil/.gdvm/bin/godot",
+  "savedGodotPaths": [
+    {
+      "path": "/home/neil/.gdvm/bin/godot",
+      "version": "4.7"
+    }
+  ],
   "godotProjectFolder": "",
   "ltoMode": "none",
   "selectedBuildProfile": "none",
