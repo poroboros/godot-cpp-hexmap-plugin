@@ -1,0 +1,129 @@
+"""Shared SCons bits (sources, profile, lib filename). Run: imported by SConstruct."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+# Bootstrap so absolute imports work whether run as `python tools/foo.py` or `python -m tools.foo`
+if str(Path(__file__).resolve().parent.parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import os
+from typing import Any
+
+from tools.paths import get_plugin_dir
+
+from tools.config_manager import config
+from tools.git_helpers import (
+    check_godot_cpp_submodule_initialized,
+    initialize_current_submodule_version,
+)
+from tools.paths import BUILD_PROFILES_DIR
+
+
+def find_sources(dirs: list[str], exts: list[str]) -> list[str]:
+    """Collects source files, e.g. find_sources(['src'], ['.cpp']) -> ['src/a.cpp']. Case-insensitive."""
+    sources: list[str] = []
+    lowered_exts = tuple(e.lower() for e in exts)
+    for d in dirs:
+        dir_path = Path(d)
+        # os.walk with followlinks=False: symlink loops can't hang us.
+        try:
+            if not dir_path.exists():
+                print(f"Warning: source dir not found, skipping: {d}", file=sys.stderr)
+                continue
+        except OSError as e:
+            print(f"Warning: cannot stat source dir {d}: {e}", file=sys.stderr)
+            continue
+        try:
+            walker = os.walk(dir_path, followlinks=False)
+        except OSError as e:
+            print(f"Warning: cannot walk source dir {d}: {e}", file=sys.stderr)
+            continue
+        for root, _, files in walker:
+            root_path = Path(root)
+            for file in files:
+                if file.lower().endswith(lowered_exts):
+                    sources.append(str(root_path / file))
+    return sources
+
+
+def verify_godot_cpp_submodule() -> None:
+    """Checks if godot-cpp submodule is ready; if not, triggers initialization via git_helpers."""
+    if not check_godot_cpp_submodule_initialized():
+        print("godot-cpp submodule is not initialized yet.")
+        initialize_current_submodule_version()
+
+
+def setup_build_environment(env: Any, opts: Any) -> None:
+    """Configures build profiles and updates environment options."""
+    selected_profile = config.getSelectedBuildProfile()
+    if selected_profile != "none":
+        # Guard traversal + missing file: fail fast with clear message instead of
+        # obscure SCons error deep inside godot-cpp.
+        profile_name = Path(selected_profile).name
+        if profile_name != selected_profile or ".." in selected_profile.replace("\\", "/").split("/"):
+            raise ValueError(f"Invalid build profile name (no paths/traversal allowed): {selected_profile!r}")
+        profile_path = BUILD_PROFILES_DIR / profile_name
+        if not profile_path.is_file():
+            raise FileNotFoundError(
+                f"Selected build profile not found: {profile_path}. Choose one via setup.py > Select Build Profile."
+            )
+        env["build_profile"] = str(profile_path)
+        print(f"Selected build profile: {profile_name}\n")
+    else:
+        print("No selected build profile\n")
+
+    opts.Update(env)
+    _hide_static_libstdcpp_symbols(env)
+
+
+def _hide_static_libstdcpp_symbols(env: Any) -> None:
+    """Linux GCC: never export the statically linked libstdc++.
+
+    godot-cpp links libstdc++ into the library (use_static_cpp). Exported, its
+    GNU unique symbols (`std::string::_Rep::_S_empty_rep_storage`, shown by
+    `readelf --dyn-syms` as `<OS specific>: 10`) win the lookup under the
+    OFFICIAL Godot binary (it bundles libstdc++ without exporting it): glibc
+    then marks the library NODELETE, dlclose keeps it, its statics outlive
+    Godot's StringName table and every exit reports Orphan StringName leaks.
+    A distro Godot linked to the shared libstdc++ hides it. (Found in
+    BlastBullets2D; CI checks it with readelf.)
+    """
+    from SCons.Script import ARGUMENTS
+
+    platform = ARGUMENTS.get("platform", ARGUMENTS.get("p", ""))
+    use_llvm = str(ARGUMENTS.get("use_llvm", "no")).lower() in ("yes", "true", "1")
+    if sys.platform.startswith("linux") and platform in ("", "linux") and not use_llvm:
+        env.Append(LINKFLAGS=["-Wl,--exclude-libs,ALL"])
+
+
+def get_library_filename(env: Any, libname: str, precision: str) -> str:
+    """Computes standard library suffix and filename conventions based on platform/target."""
+    try:
+        platform = env["platform"]
+        target = env["target"]
+    except KeyError as e:
+        raise ValueError(f"SCons environment is missing required key {e}. Did godot-cpp SConstruct load?") from e
+    arch_suffix = f".{env['arch']}" if env.get("arch") and env["arch"] != "universal" else ""
+    # Default 'yes' matches godot-cpp BoolVariable threads default True; only Web uses suffix.
+    threads_val = str(env.get("threads", "yes")).strip().lower()
+    threads_suffix = ".threads" if platform == "web" and threads_val in ("yes", "true", "1", "on") else ""
+
+    suffix = f".{platform}.{target}{arch_suffix}{threads_suffix}.{precision}"
+    return f"{env.subst('$SHLIBPREFIX')}{libname}{suffix}{env.subst('$SHLIBSUFFIX')}"
+
+
+def get_target_install_dir(env: Any) -> Path:
+    """Resolves and ensures the active target project's installation directory exists."""
+    install_dir = get_plugin_dir() / "bin" / str(env["platform"])
+    try:
+        install_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise OSError(f"Could not create install dir {install_dir}: {e}. Check drive/permissions.") from e
+    if not install_dir.is_dir():
+        raise OSError(f"Install dir is not a directory after mkdir: {install_dir}")
+    return install_dir
