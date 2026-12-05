@@ -1,0 +1,25 @@
+//
+// Created by Poroboros on 12/5/26.
+//
+
+#include "example.cpp.hpp"
+
+#include <godot_cpp/core/print_string.hpp>
+using namespace godot;
+void Test::_bind_methods() {
+	//Test is POINTING to say hello
+	ClassDB::bind_method(D_METHOD("say_hello"), &Test::say_hello);
+	ClassDB::bind_method(D_METHOD("get_my_data"), &Test::get_my_data);
+	ClassDB::bind_method(D_METHOD("set_my_data", "new_data"), &Test::set_my_data);
+
+	ADD_PROPERTY(PropertyInfo(Variant::STRING, "my_data"), "set_my_data", "get_my_data");
+}
+String Test::get_my_data() const {
+	return my_data;
+}
+void Test::set_my_data(const String &p_new_data) {
+	my_data = p_new_data;
+}
+void Test::say_hello() {
+	print_line("Hellloooo");
+}
